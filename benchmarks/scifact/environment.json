@@ -1,0 +1,8 @@
+{
+  "python": "3.13.7",
+  "sqlite": "3.53.4",
+  "search-evals": "0.1.0",
+  "ir-measures": "0.4.3",
+  "scikit-learn": "1.9.1",
+  "numpy": "2.5.5"
+}

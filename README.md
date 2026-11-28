@@ -1,0 +1,191 @@
+# search-evals
+
+**Did your search change improve results—or just change them?**
+
+A Python toolkit for reproducible retrieval evaluation: run search against public relevance judgments, compare configurations, inspect failed queries, and reject regressions. Works with local indexes, saved runs, or a generic search HTTP endpoint.
+
+The included end-to-end experiment uses **real SciFact documents, queries and relevance judgments** from BEIR. No generated relevance labels, LLM API keys, Elasticsearch cluster or hosted service are required.
+
+## Run the complete benchmark
+
+Requires Python 3.11+ with SQLite FTS5 (included in common Python distributions).
+
+```sh
+git clone https://github.com/Chandramani/search-evals.git
+cd search-evals
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -e '.[dev]'
+search-evals demo
+```
+
+The demo downloads the checksum-verified dataset, indexes all **5,183 documents**, evaluates **300 BEIR test queries**, and saves:
+
+```text
+runs/scifact/
+  index.sqlite          # persistent FTS5 index; no external datastore
+  bm25.json             # ranked results, configuration, errors and per-query latency
+  tfidf.json
+  rrf.json
+  *.metrics.json        # aggregate, per-query and optional category metrics
+  comparison.json       # BM25 versus rank fusion, including bootstrap interval
+  environment.json      # actual Python, SQLite and dependency versions
+  report.html           # expandable side-by-side results, biggest regressions first
+```
+
+Open `runs/scifact/report.html` in a browser. After the first download, the benchmark runs offline. Use `--split train` while developing configurations; keep `--split test` for a final comparison.
+
+## Actual results
+
+The checked-in [benchmark artifacts](benchmarks/scifact/README.md) were produced by executing this code against the complete public test split with fixed defaults, not by copying a leaderboard.
+
+| System | nDCG@10 | MRR@10 | Success@3 | Recall@50 |
+|---|---:|---:|---:|---:|
+| SQLite FTS5 BM25 | 0.6862 | 0.6497 | 0.7233 | 0.9052 |
+| Word TF-IDF cosine | 0.6280 | 0.5885 | 0.6833 | 0.8796 |
+| BM25 + TF-IDF reciprocal rank fusion | 0.6672 | 0.6282 | 0.7033 | 0.8986 |
+
+**Fusion was worse than BM25:** nDCG@10 changed by −0.0190, with a paired bootstrap 95% interval of [−0.0378, −0.0012] over these queries. The default 0.01 absolute-regression gate rejects that candidate. There were zero query errors in all three runs.
+
+These are lexical baselines. TF-IDF and fusion are **not semantic search**. Dense retrieval and rerankers can be evaluated through the same adapter contract, but no dense model is bundled. SQLite BM25 uses its own tokenizer and defaults; these numbers are not a reproduction of BEIR's Elasticsearch baseline.
+
+SciFact is scientific evidence retrieval, not verification of whether a claim is true. Its judgments are sparse: BM25 Judged@10 is about 9.1%. Unjudged documents are scored as nonrelevant by conventional metrics, but are **not proven irrelevant**. Recall is relative to known relevant documents. Results on this one benchmark do not establish performance in another domain.
+
+## Run a controlled ranking experiment
+
+```sh
+search-evals run --data data/scifact --split train \
+  --backend bm25 --name baseline --output runs/train/base.json
+
+search-evals run --data data/scifact --split train \
+  --backend bm25 --title-weight 3 --name title-weight-3 --output runs/train/candidate.json
+
+search-evals compare --data data/scifact --split train \
+  --baseline runs/train/base.json --candidate runs/train/candidate.json \
+  --output runs/train/comparison
+```
+
+`run` supports `bm25`, `tfidf`, and `rrf`. `--title-weight` affects the BM25 component; it has no effect on TF-IDF. RRF uses the top 100 candidates from each component and a rank constant of 60. Equal scores retain deterministic document-ID order. The evaluation preserves the recorded result order when scoring ties.
+
+To enforce a release policy:
+
+```sh
+search-evals gate --data data/scifact \
+  --baseline runs/scifact/bm25.json --candidate runs/scifact/rrf.json \
+  --max-drop 0.01 --min-judged 0 --output runs/gate
+```
+
+Exit codes: `0` success/pass, `1` invalid input, `2` failed gate or HTTP run with query errors. The example deliberately exits `2`: fusion regresses. Self-comparing BM25 should pass. Gate policies check mean nDCG regression, query errors, optional judgment coverage, and supplied query assertions; they are not statistical significance decisions. A zero coverage threshold is suitable for this sparse benchmark, not a universal production policy.
+
+## Evaluate your own search service
+
+Use a dataset in the BEIR layout:
+
+```text
+my-dataset/
+  corpus.jsonl
+  queries.jsonl
+  qrels/test.tsv
+```
+
+Corpus and queries are JSONL; judgments are TSV:
+
+```json
+{"_id":"doc-1","title":"Example guide","text":"The searchable document text."}
+```
+
+```json
+{"_id":"q-1","text":"example guide","tags":["known-document"],"group_id":"intent-1","context":{"role":"reader"},"filters":{"type":"guide"}}
+```
+
+```tsv
+query-id	corpus-id	score
+q-1	doc-1	3
+```
+
+The sample above illustrates the schema, not a benchmark. Supply actual documents and human judgments for real evaluation. Only queries with judgments in the selected split are evaluated. Scores are nonnegative integers, and grade 1 or higher is relevant for binary metrics. Set your rubric consistently; don't compare different rubrics as if they were the same dataset.
+
+```sh
+search-evals validate --data my-dataset
+export SEARCH_TOKEN='your-token'
+search-evals http --data my-dataset \
+  --url https://your-search.example/search --token-env SEARCH_TOKEN \
+  --name candidate --config-id ranking-v2 --output runs/candidate.json
+search-evals evaluate --data my-dataset \
+  --run runs/candidate.json --output runs/candidate.metrics.json
+```
+
+The HTTP adapter sends:
+
+```json
+{"query":"example guide","k":100,"context":{"role":"reader"},"filters":{"type":"guide"}}
+```
+
+It expects:
+
+```json
+{"results":[{"doc_id":"doc-1","score":0.92}]}
+```
+
+Return unique corpus IDs in descending score order, at most `k` results. Scores must be finite. Empty results are valid. Unknown IDs, duplicates, malformed results, service errors and timeouts become empty-result query failures; they remain in the denominator. Bearer credentials are read from the named environment variable and are not saved. Use immutable configuration IDs and comparable index snapshots. HTTPS is required except for local HTTP endpoints. Custom authentication, async/concurrent load tests, and backend-specific response formats require your own adapter.
+
+A Python retriever only needs `search(query: dict, k: int) -> list[dict]`; see [the adapter example](examples/custom_retriever.py). Saved runs can be scored and compared independently of a live engine. Their dataset fingerprint and query coverage are validated before use.
+
+## Review and expand judgments
+
+```sh
+search-evals pool --data data/scifact \
+  --runs runs/scifact/bm25.json runs/scifact/tfidf.json \
+  --depth 10 --output runs/review.jsonl
+```
+
+This exports deduplicated candidates in stable document-ID order, without system names, scores or ranks. Reviewers fill `grade`, `reviewer`, and `rationale`. Grade meanings: **0** irrelevant, **1** related, **2** useful, **3** directly satisfies the need. Unreviewed rows have `grade: null` and are skipped.
+
+```sh
+search-evals import-judgments --data data/scifact \
+  --reviewed runs/review.jsonl --output data/scifact-reviewed-v1
+```
+
+Import preserves existing labels except explicitly reviewed pairs, records review provenance, and writes a **new dataset directory**. Duplicate pairs and invalid labels are rejected. The new fingerprint requires new search runs. Adding labels to the public test set creates a custom benchmark: report it separately from the original SciFact results. No LLM judge or review web application is included.
+
+## Context, categories and hard expectations
+
+Optional query fields are passed through without assuming a product or vendor:
+
+- `tags`: report per-category quality alongside the overall mean.
+- `group_id`: group paraphrases or related cases when bootstrapping. Defaults to query ID.
+- `context` and `filters`: sent to the HTTP adapter.
+- `assertions`: deterministic result checks. For example:
+
+```json
+{"forbidden_doc_ids":["restricted-asset"],"must_find_doc_ids":["expected-asset"],"within_k":3}
+```
+
+You can also supply `allowed_doc_ids` to restrict the entire returned set. Assertions fail the gate independently of relevance. They test only the returned IDs and the expectations you supplied; the toolkit does not discover permissions or enforce access in a search engine. Built-in lexical baselines do not implement contextual filtering. SciFact contains no tenant, persona or access-control labels, so the public benchmark does not measure those capabilities.
+
+## Evaluation design
+
+- Metrics come from `ir-measures`, backed by `pytrec_eval`: nDCG@10, RR@10, Success@3, R@50 and Judged@10.
+- All selected queries count, including no-result and failed searches. Queries with no positive judgments are explicitly excluded from relevance averages and listed separately; operational and assertion metrics still include them.
+- Comparisons use the same corpus/query/qrels fingerprint and retrieval depth. Depth must be at least 50 for the reported Recall@50.
+- The report includes 2,000 paired cluster-bootstrap resamples with seed 42. For unrelated benchmark cases each query is a cluster. These intervals describe this query sample, not future production traffic.
+- Latency measures sequential query wall time, excluding index construction and TF-IDF fitting. It is descriptive local timing, not a concurrent service benchmark.
+- Corpus, query metadata, and qrels changes alter the fingerprint. The download records the upstream checksum, SHA-256 and attribution. Run configurations and dependency versions are saved.
+
+## Development and automation
+
+```sh
+pip install -e '.[dev]'
+ruff check .
+pytest -q
+```
+
+Tests cover hand-calculated rankings, missing queries, snapshot mismatch, duplicate results, errors, ties, bootstrap comparisons, assertions, judgment imports, a real SQLite index and a local HTTP server. They use tiny fixtures and do not require downloading the benchmark.
+
+`requirements-lock.txt` records the tested environment (Python 3.13); the normal package constraints support other supported Python versions. `ci/github-actions.yml` is a ready-to-copy GitHub Actions template. To enable automation, place it at `.github/workflows/ci.yml` with a login allowed to update workflow files. It runs tests and the real benchmark, and uploads its artifacts. No workflow permissions are needed to run locally.
+
+## Data, attribution and license
+
+Code: [MIT](LICENSE). The downloaded dataset is **not covered by the code license** and is not vendored into this repository. BEIR's [SciFact dataset card](https://huggingface.co/datasets/BeIR/scifact) lists **CC BY-SA 4.0**. Review upstream terms before redistributing corpus material or derived reports. The checked-in benchmark run files contain IDs, scores and measurements, not article text or query text.
+
+Please credit [SciFact — Wadden et al., 2020](https://aclanthology.org/2020.emnlp-main.609/) and [BEIR — Thakur et al., 2021](https://arxiv.org/abs/2104.08663). Download source and checksum: [BEIR datasets](https://github.com/beir-cellar/beir/wiki/Datasets-available). Metric definitions: [ir-measures](https://ir-measur.es/en/latest/measures.html).
