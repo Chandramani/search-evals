@@ -46,6 +46,9 @@ def test_metrics_against_hand_calculated_ranking(dataset):
     assert metrics["RR@10"] == 0.25
     assert metrics["Success@3"] == 0.5
     assert metrics["R@50"] == 0.5
+    assert metrics["P@5"] == pytest.approx(0.1)
+    assert metrics["P@10"] == pytest.approx(0.05)
+    assert metrics["MAP@100"] == pytest.approx(0.25)
     assert result["slices"]["known"]["RR@10"] == 0.5
 
 
@@ -114,3 +117,25 @@ def test_equal_scores_preserve_explicit_run_order(dataset):
         dataset, {"q1": [{"doc_id": "c", "score": 1}, {"doc_id": "a", "score": 1}], "q2": []}
     )
     assert evaluate(dataset, result)["aggregate"]["RR@10"] == 0.25
+
+
+def test_map_multiple_relevant_documents_and_cutoff(dataset):
+    dataset.qrels["q1"] = {"a": 1, "b": 1}
+    result = run(
+        dataset,
+        {
+            "q1": [
+                {"doc_id": "a", "score": 3},
+                {"doc_id": "c", "score": 2},
+                {"doc_id": "b", "score": 1},
+            ],
+            "q2": [],
+        },
+    )
+    metrics = evaluate(dataset, result)
+    assert metrics["per_query"]["q1"]["AP@100"] == pytest.approx((1 + 2 / 3) / 2)
+    assert metrics["aggregate"]["MAP@100"] == pytest.approx((1 + 2 / 3) / 4)
+    assert metrics["slices"]["known"]["P@5"] == pytest.approx(2 / 5)
+    result["k"] = 50
+    with pytest.raises(ValueError, match="MAP@100"):
+        evaluate(dataset, result)

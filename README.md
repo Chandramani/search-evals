@@ -39,11 +39,11 @@ Open `runs/scifact/report.html` in a browser. After the first download, the benc
 
 The checked-in [benchmark artifacts](benchmarks/scifact/README.md) were produced by executing this code against the complete public test split with fixed defaults, not by copying a leaderboard.
 
-| System | nDCG@10 | MRR@10 | Success@3 | Recall@50 |
-|---|---:|---:|---:|---:|
-| SQLite FTS5 BM25 | 0.6862 | 0.6497 | 0.7233 | 0.9052 |
-| Word TF-IDF cosine | 0.6280 | 0.5885 | 0.6833 | 0.8796 |
-| BM25 + TF-IDF reciprocal rank fusion | 0.6672 | 0.6282 | 0.7033 | 0.8986 |
+| System | nDCG@10 | MRR@10 | Success@3 | Recall@50 | Precision@5 | Precision@10 | MAP@100 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| SQLite FTS5 BM25 | 0.6862 | 0.6497 | 0.7233 | 0.9052 | 0.1607 | 0.0907 | 0.6425 |
+| Word TF-IDF cosine | 0.6280 | 0.5885 | 0.6833 | 0.8796 | 0.1587 | 0.0860 | 0.5817 |
+| BM25 + TF-IDF reciprocal rank fusion | 0.6672 | 0.6282 | 0.7033 | 0.8986 | 0.1573 | 0.0897 | 0.6234 |
 
 **Fusion was worse than BM25:** nDCG@10 changed by −0.0190, with a paired bootstrap 95% interval of [−0.0378, −0.0012] over these queries. The default 0.01 absolute-regression gate rejects that candidate. There were zero query errors in all three runs.
 
@@ -165,12 +165,14 @@ You can also supply `allowed_doc_ids` to restrict the entire returned set. Asser
 
 ## Evaluation design
 
-- Metrics come from `ir-measures`, backed by `pytrec_eval`: nDCG@10, RR@10, Success@3, R@50 and Judged@10.
+- Metrics come from `ir-measures`, backed by `pytrec_eval`: nDCG@10, RR@10, Success@3, R@50, Judged@10, P@5, P@10 and AP@100. Per-query outputs use `AP@100`; aggregate and category outputs use `MAP@100`.
 - All selected queries count, including no-result and failed searches. Queries with no positive judgments are explicitly excluded from relevance averages and listed separately; operational and assertion metrics still include them.
-- Comparisons use the same corpus/query/qrels fingerprint and retrieval depth. Depth must be at least 50 for the reported Recall@50.
+- Comparisons use the same corpus/query/qrels fingerprint and retrieval depth. Depth must be at least 100 for MAP@100. Precision uses the fixed cutoff as its denominator, including when fewer results are returned; AP@100 uses the total known relevant count as its denominator.
 - The report includes 2,000 paired cluster-bootstrap resamples with seed 42. For unrelated benchmark cases each query is a cluster. These intervals describe this query sample, not future production traffic.
 - Latency measures sequential query wall time, excluding index construction and TF-IDF fitting. It is descriptive local timing, not a concurrent service benchmark.
 - Corpus, query metadata, and qrels changes alter the fingerprint. The download records the upstream checksum, SHA-256 and attribution. Run configurations and dependency versions are saved.
+
+For content-management search, see the [metric selection guide](docs/cms-search.md).
 
 ## Development and automation
 

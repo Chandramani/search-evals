@@ -2,17 +2,17 @@ from collections import defaultdict
 
 import ir_measures
 import numpy as np
-from ir_measures import RR, Judged, R, Success, nDCG
+from ir_measures import AP, RR, Judged, P, R, Success, nDCG
 
 from .retrieval import validate_run
 
-MEASURES = [nDCG @ 10, RR @ 10, Success @ 3, R @ 50, Judged @ 10]
+MEASURES = [nDCG @ 10, RR @ 10, Success @ 3, R @ 50, Judged @ 10, P @ 5, P @ 10, AP @ 100]
 
 
 def evaluate(dataset, run):
     validate_run(run, dataset)
-    if run["k"] < 50:
-        raise ValueError("Evaluation requires retrieval depth >= 50 for Recall@50")
+    if run["k"] < 100:
+        raise ValueError("Evaluation requires retrieval depth >= 100 for MAP@100")
     qrels = [
         ir_measures.Qrel(q, doc, rel)
         for q, docs in dataset.qrels.items()
@@ -38,6 +38,8 @@ def evaluate(dataset, run):
         name: float(np.mean([per_query[q][name] for q in positive])) if positive else None
         for name in names
     }
+    # AP is per-query; its macro-average is conventionally named MAP.
+    aggregate["MAP@100"] = aggregate.pop("AP@100")
     violations = {}
     for qid, query in dataset.queries.items():
         assertions = query.get("assertions", {})
@@ -71,7 +73,12 @@ def evaluate(dataset, run):
     slice_metrics = {
         label: {
             "queries": len(ids),
-            **{name: float(np.mean([per_query[q][name] for q in ids])) for name in names},
+            **{
+                ("MAP@100" if name == "AP@100" else name): float(
+                    np.mean([per_query[q][name] for q in ids])
+                )
+                for name in names
+            },
         }
         for label, ids in slices.items()
     }
