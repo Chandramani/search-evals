@@ -55,6 +55,22 @@ TF-IDF and the first fusion are lexical, **not semantic search**. SQLite BM25 us
 
 SciFact is scientific evidence retrieval, not verification of whether a claim is true. Its judgments are sparse: BM25 Judged@10 is about 9.1%. Unjudged documents are scored as nonrelevant by conventional metrics, but are **not proven irrelevant**. Recall is relative to known relevant documents. Results on this one benchmark do not establish performance in another domain.
 
+## Second benchmark: anonymised CMS search
+
+[benchmarks/cms](benchmarks/cms/README.md) is a content-management search dataset derived from a real tenant's index: 892 documents (titles and metadata only, names replaced), 424 real search phrases, and two label sets, `clicks` (what people opened) and `judged` (LLM-graded, provisional until checked against human labels). Its searches are short and often partial titles, unlike SciFact's claims.
+
+| System (`clicks` labels) | nDCG@10 | Success@3 | MRR@10 |
+|---|---:|---:|---:|
+| SQLite FTS5 BM25 | 0.624 | 0.670 | 0.586 |
+| Dense (`text-embedding-3-small`) | 0.580 | 0.637 | 0.538 |
+| **BM25 + dense fusion** | **0.665** | **0.700** | **0.625** |
+
+Here dense alone is worse than BM25, because exact title words matter, but fusing the two still wins: +0.041 nDCG@10 [+0.019, +0.063] on clicks and +0.072 [+0.057, +0.088] on judged labels. Full tables, label caveats and how it was anonymised are in its README.
+
+```sh
+search-evals run --data benchmarks/cms --split clicks --backend bm25 --name bm25 --output runs/cms/bm25.json
+```
+
 ## Semantic retrieval (optional)
 
 Dense retrieval uses OpenAI embeddings (`text-embedding-3-small` by default, or `--embed-model text-embedding-3-large`). It adds no dependency: the API is called with the standard library, and similarity search is one numpy matrix product. No vector database is needed at this scale.

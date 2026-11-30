@@ -1,6 +1,7 @@
 import csv
 import hashlib
 import json
+import re
 import shutil
 import tempfile
 import urllib.request
@@ -88,8 +89,9 @@ class Dataset:
     @classmethod
     def load(cls, directory, split="test"):
         directory = Path(directory)
-        if split not in ("train", "dev", "test"):
-            raise ValueError("Split must be train, dev or test")
+        # Any qrels/<split>.tsv: train/dev/test, or label sets such as "clicks" and "judged".
+        if not re.fullmatch(r"[a-z0-9][a-z0-9_-]*", split):
+            raise ValueError("Split must be lowercase letters, digits, '-' or '_'")
         paths = [
             directory / "corpus.jsonl",
             directory / "queries.jsonl",

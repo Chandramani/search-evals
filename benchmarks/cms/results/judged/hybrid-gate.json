@@ -1,0 +1,9 @@
+{
+  "passed": true,
+  "reasons": [],
+  "policy": {
+    "max_ndcg_drop_absolute": 0.01,
+    "max_error_rate": 0.0,
+    "min_judged10": 0
+  }
+}

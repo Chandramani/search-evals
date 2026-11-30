@@ -135,6 +135,21 @@ def dispatch(args):
                   f"out {judge.output_tokens:,}{estimate}")
         print(f"Judged {count} queries this run: {args.output}")
         return
+    if args.command == "anonymise":
+        from .anonymise import anonymise, leftovers
+
+        masking = json.loads(Path(args.masking).read_text())
+        labels = dict(item.split("=", 1) for item in args.labels or [])
+        result = anonymise(args.data, args.output, masking, args.keep, args.text_fields,
+                           labels, args.id_map, args.split)
+        print(json.dumps(result, indent=2))
+        names = json.loads(Path(args.names).read_text()) if args.names else []
+        found = leftovers(args.output, names)
+        print(f"{len(found)} lines need review (emails, URLs, money or listed names)")
+        if args.review:
+            Path(args.review).write_text("".join(f"{f}:{n}: {what}\n" for f, n, what in found))
+            print(f"Review list: {args.review}")
+        return
     if args.command == "label-sample":
         from .judge import label_sample
 
@@ -278,6 +293,19 @@ def main():
     judge_parser.add_argument("--output", required=True)
     judge_parser.add_argument("--model", default="claude-haiku-5-5")
     judge_parser.add_argument("--limit", type=int, help="judge at most this many queries")
+    anon_parser = sub.add_parser(
+        "anonymise", help="publishable copy of a dataset: metadata only, names replaced"
+    )
+    anon_parser.add_argument("--data", required=True)
+    anon_parser.add_argument("--split", default="test", help="source labels (become clicks)")
+    anon_parser.add_argument("--output", required=True)
+    anon_parser.add_argument("--masking", required=True, help="JSON list of pattern rules")
+    anon_parser.add_argument("--keep", nargs="+", default=["category", "content_type", "folder", "tags"])
+    anon_parser.add_argument("--text-fields", nargs="+", default=["category", "content_type", "folder", "tags"])
+    anon_parser.add_argument("--labels", nargs="*", help="NAME=judged.jsonl label sets to add")
+    anon_parser.add_argument("--id-map", help="where to write the old-to-new ID map (keep private)")
+    anon_parser.add_argument("--names", help="JSON list of real names to scan the output for")
+    anon_parser.add_argument("--review", help="write lines needing review to this file")
     sample_parser = sub.add_parser(
         "label-sample", help="a blind sample of pool pairs for hand labelling"
     )

@@ -1,0 +1,27 @@
+{
+  "documents": 892,
+  "queries": 424,
+  "queries_merged_by_masking": 0,
+  "fields": [
+    "_id",
+    "title",
+    "text",
+    "category",
+    "content_type",
+    "folder",
+    "tags"
+  ],
+  "text": "built from category, content_type, folder, tags; original body text not included",
+  "replacements": {
+    "company": 263,
+    "competitor": 116,
+    "customer": 42,
+    "person": 4,
+    "product": 48,
+    "vendor": 34
+  },
+  "label_sets": {
+    "clicks": 584,
+    "judged": 8907
+  }
+}
