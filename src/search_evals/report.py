@@ -14,9 +14,17 @@ def write_report(directory, dataset, runs, comparison):
     def esc(x):
         return html.escape(str(x))
 
+    def num(x):
+        """4 decimal places, as in the README; None (undefined) shown as a dash."""
+        if x is None:
+            return "–"
+        if isinstance(x, list):
+            return "[" + ", ".join(num(v) for v in x) + "]"
+        return f"{x:.4f}" if isinstance(x, float) else esc(x)
+
     metrics = "".join(
-        f"<tr><td>{esc(name)}</td><td>{a['aggregate'][name]}</td>"
-        f"<td>{b['aggregate'][name]}</td></tr>"
+        f"<tr><td>{esc(name)}</td><td>{num(a['aggregate'][name])}</td>"
+        f"<td>{num(b['aggregate'][name])}</td></tr>"
         for name in a["aggregate"]
     )
     details = []
@@ -50,8 +58,8 @@ details{{background:white;padding:18px;margin:12px 0;border-radius:10px}}summary
 .columns{{display:grid;grid-template-columns:1fr 1fr;gap:28px}}small{{display:block;color:#56667e}}
 li{{padding:8px}}code{{overflow-wrap:anywhere}}@media(max-width:700px){{.columns{{grid-template-columns:1fr}}}}
 </style><h1>Search evaluation</h1><p>{esc(a["name"])} → {esc(b["name"])}</p>
-<p>{a["queries"]} queries · split {esc(dataset.split)} · Δ nDCG@10 {comparison["delta_ndcg10"]}
-<br>Paired cluster-bootstrap 95% interval: {comparison["bootstrap"]["ci95"]}</p>
+<p>{a["queries"]} queries · split {esc(dataset.split)} · Δ nDCG@10 {num(comparison["delta_ndcg10"])}
+<br>Paired cluster-bootstrap 95% interval: {num(comparison["bootstrap"]["ci95"])}</p>
 <p>Unjudged results are not proven irrelevant. Recall is relative to known judgments.
 SciFact labels are sparse; low Judged@10 is expected. This is retrieval evaluation, not fact verification.
 Latency is local sequential wall time, excluding index construction; it is not a load test.</p>

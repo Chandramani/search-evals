@@ -77,11 +77,19 @@ def dispatch(args):
             )
         )
     elif args.command == "run":
-        bm25 = SQLiteBM25(dataset, Path(args.output).parent / "index.sqlite", args.title_weight)
+        # TF-IDF alone doesn't use the SQLite index, so don't build one for it.
+        bm25 = None
+        if args.backend in ("bm25", "rrf"):
+            bm25 = SQLiteBM25(
+                dataset, Path(args.output).parent / "index.sqlite", args.title_weight
+            )
         try:
-            retriever = bm25 if args.backend == "bm25" else TFIDF(dataset)
-            if args.backend == "rrf":
-                retriever = RRF([bm25, retriever])
+            if args.backend == "bm25":
+                retriever = bm25
+            elif args.backend == "tfidf":
+                retriever = TFIDF(dataset)
+            else:
+                retriever = RRF([bm25, TFIDF(dataset)])
             config = {
                 "backend": args.backend,
                 "title_weight": args.title_weight,
@@ -92,7 +100,8 @@ def dispatch(args):
             }
             save_run(args.output, execute(dataset, retriever, args.name, config, args.k))
         finally:
-            bm25.close()
+            if bm25:
+                bm25.close()
         print(f"Run saved: {args.output}")
     elif args.command == "http":
         run = execute(

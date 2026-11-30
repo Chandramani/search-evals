@@ -101,6 +101,9 @@ class HTTPRetriever:
     def __init__(self, url, token_env=None, timeout=30):
         if not url.startswith(("https://", "http://localhost:", "http://127.0.0.1:")):
             raise ValueError("Use HTTPS or a local HTTP endpoint")
+        # Checked once here: a missing variable would otherwise fail every query as "KeyError".
+        if token_env and not os.environ.get(token_env):
+            raise ValueError(f"Environment variable {token_env} is not set or is empty")
         self.url, self.token_env, self.timeout = url, token_env, timeout
 
     def search(self, query, k):
