@@ -115,6 +115,42 @@ def dispatch(args):
     if args.command == "demo":
         demo(args)
         return
+    if args.command == "import-index":
+        from .index_import import import_index
+
+        mapping = json.loads(Path(args.mapping).read_text()) if args.mapping else None
+        output = import_index(args.input, args.output, mapping)
+        print(Path(output / "provenance.json").read_text())
+        return
+    if args.command == "judge":
+        from .judge import ClaudeJudge, judge_pool
+
+        judge = ClaudeJudge(args.model)
+        try:
+            count = judge_pool(args.pool, args.output, judge, args.limit)
+        finally:
+            usd = judge.cost()
+            estimate = f", about ${usd:.4f}" if usd is not None else ""
+            print(f"Judge calls: {judge.calls}; tokens in {judge.input_tokens:,}, "
+                  f"out {judge.output_tokens:,}{estimate}")
+        print(f"Judged {count} queries this run: {args.output}")
+        return
+    if args.command == "label-sample":
+        from .judge import label_sample
+
+        count = label_sample(args.pool, args.output, args.judged, args.size, args.seed)
+        print(f"Wrote {count} pairs to grade (0-3) in {args.output}")
+        return
+    if args.command == "judge-agreement":
+        from .data import jsonl
+        from .judge import agreement, clicked_relevant_rate
+
+        judged = list(jsonl(args.judged))
+        result = {"hand_labels": agreement(list(jsonl(args.labels)), judged)}
+        if args.data:
+            result["clicks"] = clicked_relevant_rate(judged, Dataset.load(args.data, args.split))
+        print(json.dumps(result, indent=2))
+        return
     dataset = Dataset.load(args.data, args.split)
     if args.command == "import-judgments":
         count = import_judgments(args.data, args.split, args.reviewed, args.output)
@@ -231,6 +267,32 @@ def main():
         help="also run OpenAI dense and BM25 + dense retrieval (needs OPENAI_API_KEY)",
     )
     add_embedding_options(demo_parser)
+    index_parser = sub.add_parser(
+        "import-index", help="convert a search-index export with click logs to a dataset"
+    )
+    index_parser.add_argument("--input", required=True)
+    index_parser.add_argument("--mapping", help="JSON field mapping; generic defaults if omitted")
+    index_parser.add_argument("--output", required=True)
+    judge_parser = sub.add_parser("judge", help="grade a judgment pool with an LLM")
+    judge_parser.add_argument("--pool", required=True)
+    judge_parser.add_argument("--output", required=True)
+    judge_parser.add_argument("--model", default="claude-haiku-5-5")
+    judge_parser.add_argument("--limit", type=int, help="judge at most this many queries")
+    sample_parser = sub.add_parser(
+        "label-sample", help="a blind sample of pool pairs for hand labelling"
+    )
+    sample_parser.add_argument("--pool", required=True)
+    sample_parser.add_argument("--output", required=True)
+    sample_parser.add_argument("--judged", help="judge output, to balance across its grades")
+    sample_parser.add_argument("--size", type=int, default=40)
+    sample_parser.add_argument("--seed", type=int, default=42)
+    agreement_parser = sub.add_parser(
+        "judge-agreement", help="compare LLM grades with hand labels"
+    )
+    agreement_parser.add_argument("--labels", required=True)
+    agreement_parser.add_argument("--judged", required=True)
+    agreement_parser.add_argument("--data", help="dataset whose qrels are click labels")
+    agreement_parser.add_argument("--split", default="test")
     for name in (
         "validate",
         "run",

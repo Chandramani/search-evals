@@ -1,11 +1,12 @@
 """OpenAI embeddings for dense retrieval, computed once and kept on disk.
 
-The corpus is embedded once per (dataset fingerprint, model) and saved as a
+The corpus is embedded once per (corpus content, model) and saved as a
 .npy matrix with a JSON sidecar. Later runs load it and make no API calls for
 the corpus. Query vectors are cached the same way, by query ID, so a rerun on
 the same dataset and model costs nothing.
 """
 
+import hashlib
 import json
 import os
 import time
@@ -20,13 +21,15 @@ ENDPOINT = "https://api.openai.com/v1/embeddings"
 # USD per million input tokens, checked 2026-11-30. Used only to print an estimate.
 PRICES = {"text-embedding-3-small": 0.02, "text-embedding-3-large": 0.13}
 MAX_INPUTS = 2048  # inputs per request
-MAX_REQUEST_TOKENS = 250_000  # below the per-request token limit, with margin
-MAX_INPUT_CHARS = 24_000  # about 6k tokens, under the 8,191-token input limit
+MAX_REQUEST_TOKENS = 200_000  # well below the per-request token limit
+# Under the 8,191-token input limit even for dense text (tables, URLs, numbers),
+# which can run as low as 2 characters per token.
+MAX_INPUT_CHARS = 16_000
 
 
 def estimate_tokens(text):
-    """Deliberately high (3 chars per token) so batches stay under the limit."""
-    return len(text) // 3 + 1
+    """Deliberately high (2 chars per token) so batches stay under the limit."""
+    return len(text) // 2 + 1
 
 
 class OpenAIEmbedder:
@@ -86,8 +89,8 @@ class OpenAIEmbedder:
             except urllib.error.HTTPError as error:
                 retry = error.code == 429 or error.code >= 500
                 if not retry or attempt == self.retries:
-                    # The status only: response bodies and headers can echo request details.
-                    raise RuntimeError(f"Embeddings request failed with HTTP {error.code}") from None
+                    raise RuntimeError(f"Embeddings request failed with HTTP {error.code}"
+                                       f"{_api_message(error)}") from None
                 time.sleep(min(2**attempt, 30))
         data = sorted(reply["data"], key=lambda item: item["index"])
         if len(data) != len(batch):
@@ -96,9 +99,27 @@ class OpenAIEmbedder:
         return [item["embedding"] for item in data]
 
 
+def _api_message(error):
+    """The API's own error message, shortened. Never the request or headers."""
+    try:
+        message = json.loads(error.read().decode())["error"]["message"]
+    except Exception:
+        return ""
+    return ": " + str(message)[:200]
+
+
 def cost(tokens, model):
     price = PRICES.get(model)
     return None if price is None else tokens * price / 1_000_000
+
+
+def corpus_fingerprint(dataset):
+    """Hash of the embedded text only, so new labels or queries don't force re-embedding."""
+    digest = hashlib.sha256()
+    for doc_id, doc in dataset.corpus.items():
+        digest.update(json.dumps([doc_id, doc.get("title", ""), doc["text"]],
+                                 ensure_ascii=False).encode())
+    return digest.hexdigest()
 
 
 class EmbeddingCache:
@@ -136,8 +157,9 @@ class EmbeddingCache:
     def corpus(self, dataset):
         """(doc_ids, matrix) for the whole corpus, from disk if it matches."""
         ids = list(dataset.corpus)
-        stem = f"{self.embedder.name}-{dataset.fingerprint[:12]}"
-        expected = {"model": self.embedder.name, "fingerprint": dataset.fingerprint, "ids": ids}
+        corpus = corpus_fingerprint(dataset)
+        stem = f"{self.embedder.name}-{corpus[:12]}"
+        expected = {"model": self.embedder.name, "corpus": corpus, "ids": ids}
         cached = self._load(stem, expected)
         if cached:
             return ids, cached[1]
@@ -150,24 +172,25 @@ class EmbeddingCache:
         return ids, matrix
 
     def queries(self, dataset):
-        """{query_id: vector} for the split's queries; only missing ones are embedded."""
-        stem = f"{self.embedder.name}-{dataset.fingerprint[:12]}-queries-{dataset.split}"
+        """{query_id: vector} for the dataset's queries; only unseen texts are embedded.
+
+        Vectors are stored by query text, shared across datasets and splits, and
+        never dropped when another dataset adds its own.
+        """
+        stem = f"{self.embedder.name}-queries"
         matrix_path, meta_path = self._paths(stem)
-        known = {}
+        by_text = {}
         if not self.refresh and matrix_path.exists() and meta_path.exists():
             meta = json.loads(meta_path.read_text())
-            if meta.get("model") == self.embedder.name:
-                matrix = np.load(matrix_path)
-                texts = meta.get("texts", {})
-                known = {q: matrix[i] for i, q in enumerate(meta["ids"])
-                         if q in dataset.queries and texts.get(q) == dataset.queries[q]["text"]}
-        missing = [q for q in dataset.queries if q not in known]
+            matrix = np.load(matrix_path)
+            if meta.get("model") == self.embedder.name and len(meta["texts"]) == len(matrix):
+                by_text = dict(zip(meta["texts"], matrix, strict=True))
+        wanted = list(dict.fromkeys(q["text"] for q in dataset.queries.values()))
+        missing = [t for t in wanted if t not in by_text]
         if missing:
-            vectors = self.embedder.embed([dataset.queries[q]["text"] for q in missing])
-            known.update(zip(missing, vectors, strict=True))
-            ids = list(dataset.queries)
-            self._save(stem, {"model": self.embedder.name, "fingerprint": dataset.fingerprint,
-                              "ids": ids, "texts": {q: dataset.queries[q]["text"] for q in ids},
+            by_text.update(zip(missing, self.embedder.embed(missing), strict=True))
+            texts = list(by_text)
+            self._save(stem, {"model": self.embedder.name, "texts": texts,
                               "created_at": datetime.now(timezone.utc).isoformat()},
-                       np.stack([known[q] for q in ids]))
-        return known
+                       np.stack([by_text[t] for t in texts]))
+        return {q: by_text[query["text"]] for q, query in dataset.queries.items()}
