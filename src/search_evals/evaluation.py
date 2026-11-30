@@ -2,11 +2,19 @@ from collections import defaultdict
 
 import ir_measures
 import numpy as np
-from ir_measures import AP, RR, Judged, P, R, Success, nDCG
+from ir_measures import AP, RR, Bpref, Judged, P, R, Success, nDCG
 
 from .retrieval import validate_run
 
-MEASURES = [nDCG @ 10, RR @ 10, Success @ 3, R @ 50, Judged @ 10, P @ 5, P @ 10, AP @ 100]
+# Bpref and judged-only nDCG ("nDCG'@10") ignore unjudged documents instead of
+# counting them as irrelevant, so they show how much sparse labels affect a result.
+MEASURES = [nDCG @ 10, RR @ 10, Success @ 3, R @ 50, Judged @ 10, P @ 5, P @ 10, AP @ 100,
+            Bpref, nDCG(judged_only=True) @ 10]
+DISPLAY = {"nDCG(judged_only=True)@10": "nDCG'@10"}
+
+
+def measure_name(measure):
+    return DISPLAY.get(str(measure), str(measure))
 
 
 def evaluate(dataset, run):
@@ -26,8 +34,8 @@ def evaluate(dataset, run):
     ]
     per_query = {q: {} for q in dataset.queries}
     for item in ir_measures.iter_calc(MEASURES, qrels, scores):
-        per_query[item.query_id][str(item.measure)] = item.value
-    names = [str(m) for m in MEASURES]
+        per_query[item.query_id][measure_name(item.measure)] = item.value
+    names = [measure_name(m) for m in MEASURES]
     for q in per_query:
         for name in names:
             per_query[q].setdefault(name, 0.0)
@@ -102,9 +110,14 @@ def compare(dataset, baseline, candidate, seed=42, samples=2000):
     a, b = evaluate(dataset, baseline), evaluate(dataset, candidate)
     rows = []
     grouped = defaultdict(list)
+    names = list(next(iter(a["per_query"].values())).keys()) if a["per_query"] else []
+    per_metric = defaultdict(lambda: defaultdict(list))  # metric -> group -> deltas
     for qid in dataset.queries:
         if qid in a["no_positive_queries"]:
             continue
+        group = dataset.queries[qid].get("group_id", qid)
+        for metric in names:
+            per_metric[metric][group].append(b["per_query"][qid][metric] - a["per_query"][qid][metric])
         delta = b["per_query"][qid]["nDCG@10"] - a["per_query"][qid]["nDCG@10"]
         rows.append(
             {
@@ -117,29 +130,72 @@ def compare(dataset, baseline, candidate, seed=42, samples=2000):
         )
         grouped[dataset.queries[qid].get("group_id", qid)].append(delta)
     rng = np.random.default_rng(seed)
-    groups = list(grouped.values())
-    estimates = []
+    keys = list(grouped)
+    groups = [grouped[k] for k in keys]
+    by_metric = {m: [per_metric[m][k] for k in keys] for m in names}
+    estimates = defaultdict(list)
     if groups:
+        # One set of resamples shared by every metric, so their intervals are comparable.
         for _ in range(samples):
             chosen = rng.integers(0, len(groups), len(groups))
-            estimates.append(np.mean([v for i in chosen for v in groups[i]]))
-    interval = [float(v) for v in np.percentile(estimates, [2.5, 97.5])] if estimates else None
+            for metric, values in by_metric.items():
+                estimates[metric].append(np.mean([v for i in chosen for v in values[i]]))
+
+    def interval(metric):
+        values = estimates.get(metric)
+        return [float(v) for v in np.percentile(values, [2.5, 97.5])] if values else None
+
+    positive = [q for q in dataset.queries if q not in a["no_positive_queries"]]
+    metrics = {}
+    for metric in names:
+        if not positive:
+            break
+        base = float(np.mean([a["per_query"][q][metric] for q in positive]))
+        cand = float(np.mean([b["per_query"][q][metric] for q in positive]))
+        metrics[metric] = {"baseline": base, "candidate": cand, "delta": cand - base,
+                           "ci95": interval(metric)}
     return {
         "baseline": a,
         "candidate": b,
         "delta_ndcg10": float(np.mean([r["delta"] for r in rows])) if rows else None,
-        "bootstrap": {"seed": seed, "samples": samples, "groups": len(groups), "ci95": interval},
+        "bootstrap": {"seed": seed, "samples": samples, "groups": len(groups),
+                      "ci95": interval("nDCG@10")},
+        "metrics": metrics,
         "queries": sorted(rows, key=lambda row: (row["delta"], row["query_id"])),
     }
 
 
-def gate(comparison, max_drop=0.01, max_error_rate=0.0, min_judged=0.0):
+def gate(comparison, max_drop=0.01, max_error_rate=0.0, min_judged=0.0,
+         require_significant=False, slice_metric=None, max_slice_drop=None):
+    """Pass or fail a candidate against the baseline.
+
+    require_significant: fail on nDCG@10 only when the whole 95% bootstrap
+        interval lies below -max_drop, not just the point estimate.
+    slice_metric: also fail if this metric's mean, in any query tag, falls by
+        more than max_slice_drop (default max_drop). An overall gain can hide a
+        loss on one kind of search.
+    """
     reasons = []
     candidate = comparison["candidate"]["aggregate"]
+    interval = comparison["bootstrap"].get("ci95")
     if comparison["delta_ndcg10"] is None:
         reasons.append("No positively judged queries")
+    elif require_significant:
+        if interval and interval[1] < -max_drop:
+            reasons.append("nDCG@10 regression exceeds tolerance across the whole 95% interval")
     elif comparison["delta_ndcg10"] < -max_drop:
         reasons.append("nDCG@10 regression exceeds tolerance")
+    slice_drops = {}
+    if slice_metric:
+        limit = max_drop if max_slice_drop is None else max_slice_drop
+        before, after = comparison["baseline"]["slices"], comparison["candidate"]["slices"]
+        for label in sorted(before):
+            if slice_metric not in before[label]:
+                raise ValueError(f"Unknown slice metric: {slice_metric}")
+            drop = before[label][slice_metric] - after.get(label, {}).get(slice_metric, 0.0)
+            slice_drops[label] = -drop
+            if drop > limit:
+                reasons.append(f"{slice_metric} on '{label}' queries dropped by {drop:.4f}")
     if candidate["assertion_failure_rate"] > 0:
         reasons.append("Query assertions failed")
     if candidate["error_rate"] > max_error_rate:
@@ -153,5 +209,10 @@ def gate(comparison, max_drop=0.01, max_error_rate=0.0, min_judged=0.0):
             "max_ndcg_drop_absolute": max_drop,
             "max_error_rate": max_error_rate,
             "min_judged10": min_judged,
+            "require_significant": require_significant,
+            "slice_metric": slice_metric,
+            "max_slice_drop": (max_drop if max_slice_drop is None else max_slice_drop)
+            if slice_metric else None,
         },
+        "slice_deltas": slice_drops,
     }

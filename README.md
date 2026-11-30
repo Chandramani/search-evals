@@ -51,6 +51,18 @@ The checked-in [benchmark artifacts](benchmarks/scifact/README.md) were produced
 
 **Semantic retrieval helped, and fusing it with BM25 helped most.** Dense retrieval alone improved nDCG@10 over BM25 by +0.0383, 95% interval [+0.0056, +0.0707] (83 queries better, 55 worse). BM25 + dense fusion improved it by +0.0640, [+0.0409, +0.0874] (88 better, 22 worse), and passes the regression gate. Fusing two lexical methods hurt; fusing lexical with semantic, which make different mistakes, helped. Both semantic rows are optional and need an OpenAI key; see [Semantic retrieval](#semantic-retrieval-optional).
 
+**Unjudged documents may explain the first fusion's loss.** SciFact judges only about 9% of top-10 results, and plain nDCG counts every unjudged document as irrelevant. Two measures that skip unjudged documents instead, Bpref and judged-only nDCG@10 (nDCG'@10), tell a different story for BM25 + TF-IDF fusion: nDCG'@10 changes by −0.0024 [−0.0141, +0.0085] and Bpref by −0.0021 [−0.0144, +0.0094], so no clear loss. Fusion seems to surface more unjudged documents, not worse ones. Dense and hybrid gains hold either way (hybrid nDCG'@10 +0.0535 [+0.0275, +0.0817]).
+
+| System | nDCG@10 | nDCG'@10 | Bpref | Judged@10 |
+|---|---:|---:|---:|---:|
+| SQLite FTS5 BM25 | 0.6862 | 0.9265 | 0.9253 | 9.1% |
+| Word TF-IDF cosine | 0.6280 | 0.8929 | 0.8916 | 8.6% |
+| BM25 + TF-IDF fusion | 0.6672 | 0.9242 | 0.9232 | 9.0% |
+| Dense | 0.7245 | 0.9700 | 0.9700 | 9.7% |
+| BM25 + dense fusion | 0.7502 | 0.9800 | 0.9800 | 9.7% |
+
+Judged-only scores run high because most SciFact queries have one or two relevant documents, so a short judged list is easy to order. Use them to check whether a difference survives sparse labels, not as absolute quality.
+
 TF-IDF and the first fusion are lexical, **not semantic search**. SQLite BM25 uses its own tokenizer and defaults; these numbers are not a reproduction of BEIR's Elasticsearch baseline.
 
 SciFact is scientific evidence retrieval, not verification of whether a claim is true. Its judgments are sparse: BM25 Judged@10 is about 9.1%. Unjudged documents are scored as nonrelevant by conventional metrics, but are **not proven irrelevant**. Recall is relative to known relevant documents. Results on this one benchmark do not establish performance in another domain.
@@ -59,13 +71,13 @@ SciFact is scientific evidence retrieval, not verification of whether a claim is
 
 [benchmarks/cms](benchmarks/cms/README.md) is a content-management search dataset derived from a real tenant's index: 892 documents (titles and metadata only, names replaced), 424 real search phrases, and two label sets, `clicks` (what people opened) and `judged` (LLM-graded, provisional until checked against human labels). Its searches are short and often partial titles, unlike SciFact's claims.
 
-| System (`clicks` labels) | nDCG@10 | Success@3 | MRR@10 |
-|---|---:|---:|---:|
-| SQLite FTS5 BM25 | 0.624 | 0.670 | 0.586 |
-| Dense (`text-embedding-3-small`) | 0.580 | 0.637 | 0.538 |
-| **BM25 + dense fusion** | **0.665** | **0.700** | **0.625** |
+| System | `clicks` nDCG@10 | `clicks` Success@3 | `judged` nDCG@10 | `judged` P@5 |
+|---|---:|---:|---:|---:|
+| SQLite FTS5 BM25 | 0.624 | 0.670 | 0.617 | 0.699 |
+| Dense (`text-embedding-3-small`) | 0.580 | 0.637 | 0.687 | 0.767 |
+| BM25 + dense fusion | 0.665 | 0.700 | 0.726 | 0.810 |
 
-Here dense alone is worse than BM25, because exact title words matter, but fusing the two still wins: +0.041 nDCG@10 [+0.019, +0.063] on clicks and +0.072 [+0.057, +0.088] on judged labels. Full tables, label caveats and how it was anonymised are in its README.
+Dense alone trails BM25 on clicks, where exact title words matter, but leads on graded relevance. Fusing the two wins on both: +0.041 nDCG@10 [+0.019, +0.063] on clicks and +0.109 [+0.091, +0.128] on judged labels. Full tables, a title-weight sweep, label caveats and how it was anonymised are in its README.
 
 ```sh
 search-evals run --data benchmarks/cms --split clicks --backend bm25 --name bm25 --output runs/cms/bm25.json
@@ -103,6 +115,15 @@ search-evals compare --data data/scifact --split train \
 
 `run` supports `bm25`, `tfidf`, `rrf`, and, with an OpenAI key, `dense` and `hybrid` (BM25 + dense fusion). `--title-weight` affects the BM25 component; it has no effect on TF-IDF. RRF uses the top 100 candidates from each component and a rank constant of 60. Equal scores retain deterministic document-ID order. The evaluation preserves the recorded result order when scoring ties.
 
+To tune a setting without overfitting the queries you report on, `sweep` splits the queries in half by a hash of their ID, scores each value on one half, and compares the winner with the default on the other half only:
+
+```sh
+search-evals sweep --data data/scifact --split train --backend bm25 \
+  --values 1 2 3 5 8 --metric nDCG@10 --output runs/sweep/title-weight.json
+```
+
+It sweeps BM25's title weight, alone or inside BM25 + dense fusion (`--backend hybrid`).
+
 To enforce a release policy:
 
 ```sh
@@ -111,7 +132,7 @@ search-evals gate --data data/scifact \
   --max-drop 0.01 --min-judged 0 --output runs/gate
 ```
 
-Exit codes: `0` success/pass, `1` invalid input, `2` failed gate or HTTP run with query errors. The example deliberately exits `2`: fusion regresses. Self-comparing BM25 should pass. Gate policies check mean nDCG regression, query errors, optional judgment coverage, and supplied query assertions; they are not statistical significance decisions. A zero coverage threshold is suitable for this sparse benchmark, not a universal production policy.
+Exit codes: `0` success/pass, `1` invalid input, `2` failed gate or HTTP run with query errors. The example deliberately exits `2`: fusion regresses. Self-comparing BM25 should pass. Gate policies check mean nDCG regression, query errors, optional judgment coverage, and supplied query assertions. Two options go further: `--slice-metric Success@3 --max-slice-drop 0.05` also fails if that metric falls by more than the limit within any query tag, since an overall gain can hide a loss on one kind of search; and `--require-significant` fails on nDCG@10 only when the whole 95% bootstrap interval is below `-max-drop`, rather than the point estimate. Without that flag, gates are not statistical significance decisions. A zero coverage threshold is suitable for this sparse benchmark, not a universal production policy.
 
 ## Evaluate your own search service
 
@@ -201,10 +222,10 @@ You can also supply `allowed_doc_ids` to restrict the entire returned set. Asser
 
 ## Evaluation design
 
-- Metrics come from `ir-measures`, backed by `pytrec_eval`: nDCG@10, RR@10, Success@3, R@50, Judged@10, P@5, P@10 and AP@100. Per-query outputs use `AP@100`; aggregate and category outputs use `MAP@100`.
+- Metrics come from `ir-measures`, backed by `pytrec_eval`: nDCG@10, RR@10, Success@3, R@50, Judged@10, P@5, P@10, AP@100, Bpref and judged-only nDCG@10 (reported as `nDCG'@10`). The last two ignore unjudged documents instead of counting them as irrelevant. Per-query outputs use `AP@100`; aggregate and category outputs use `MAP@100`.
 - All selected queries count, including no-result and failed searches. Queries with no positive judgments are explicitly excluded from relevance averages and listed separately; operational and assertion metrics still include them.
 - Comparisons use the same corpus/query/qrels fingerprint and retrieval depth. Depth must be at least 100 for MAP@100. Precision uses the fixed cutoff as its denominator, including when fewer results are returned; AP@100 uses the total known relevant count as its denominator.
-- The report includes 2,000 paired cluster-bootstrap resamples with seed 42. For unrelated benchmark cases each query is a cluster. These intervals describe this query sample, not future production traffic.
+- The report includes 2,000 paired cluster-bootstrap resamples with seed 42, shared by every metric, so `comparison.json` has a change and 95% interval for each metric (`metrics`), and the HTML report shows them. For unrelated benchmark cases each query is a cluster. These intervals describe this query sample, not future production traffic.
 - Latency measures sequential query wall time, excluding index construction and TF-IDF fitting. It is descriptive local timing, not a concurrent service benchmark.
 - Corpus, query metadata, and qrels changes alter the fingerprint. The download records the upstream checksum, SHA-256 and attribution. Run configurations and dependency versions are saved.
 
