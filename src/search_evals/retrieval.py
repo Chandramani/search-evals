@@ -79,6 +79,32 @@ class TFIDF:
         return [{"doc_id": self.ids[i], "score": float(scores[i])} for i in indices]
 
 
+class DenseRetriever:
+    """Cosine similarity over cached embeddings; no vector database needed at this scale.
+
+    `cache` is an `embeddings.EmbeddingCache`. The corpus and the split's queries
+    are loaded (or embedded once) at construction, so searching makes no API calls.
+    """
+
+    def __init__(self, dataset, cache):
+        self.cache = cache
+        self.ids, self.matrix = cache.corpus(dataset)
+        vectors = cache.queries(dataset)
+        self.by_text = {dataset.queries[q]["text"]: v for q, v in vectors.items()}
+
+    def search(self, query, k):
+        vector = self.by_text.get(query["text"])
+        if vector is None:  # a query outside the dataset: embed it now
+            vector = self.cache.embedder.embed([query["text"]])[0]
+        scores = self.matrix @ vector
+        k = min(k, len(self.ids))
+        # Keep everything tied with the k-th score, so ties are broken by doc ID, not by chance.
+        kth = np.partition(-scores, k - 1)[k - 1]
+        top = np.flatnonzero(-scores <= kth)
+        order = sorted(top, key=lambda i: (-float(scores[i]), self.ids[i]))[:k]
+        return [{"doc_id": self.ids[i], "score": float(scores[i])} for i in order]
+
+
 class RRF:
     def __init__(self, retrievers, depth=100, constant=60):
         self.retrievers, self.depth, self.constant = retrievers, depth, constant

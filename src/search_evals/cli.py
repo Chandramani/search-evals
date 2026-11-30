@@ -10,7 +10,35 @@ from .data import Dataset, download_scifact, dump
 from .evaluation import compare, evaluate, gate
 from .judgments import import_judgments
 from .report import pool, write_report
-from .retrieval import RRF, TFIDF, HTTPRetriever, SQLiteBM25, execute, load_run, save_run
+from .retrieval import (
+    RRF,
+    TFIDF,
+    DenseRetriever,
+    HTTPRetriever,
+    SQLiteBM25,
+    execute,
+    load_run,
+    save_run,
+)
+
+
+def dense(dataset, cache_dir, model, refresh=False):
+    """A DenseRetriever over cached OpenAI embeddings, its embedder and run config."""
+    from .embeddings import EmbeddingCache, OpenAIEmbedder
+
+    embedder = OpenAIEmbedder(model)
+    retriever = DenseRetriever(dataset, EmbeddingCache(cache_dir, embedder, refresh))
+    config = {"embedder": "openai", "model": model, "dimension": int(retriever.matrix.shape[1]),
+              "dataset": dataset.fingerprint}
+    return retriever, embedder, config
+
+
+def report_tokens(embedder):
+    from .embeddings import cost
+
+    usd = cost(embedder.tokens, embedder.model)
+    estimate = f" (about ${usd:.4f})" if usd is not None else ""
+    print(f"Embedding tokens this run: {embedder.tokens:,}{estimate}")
 
 
 def demo(args):
@@ -42,6 +70,8 @@ def demo(args):
             runs.append(run)
         comparison = compare(dataset, runs[0], runs[2])
         write_report(output, dataset, [runs[0], runs[2]], comparison)
+        if args.semantic:
+            semantic(args, dataset, output, bm25, runs[0])
         dump(
             output / "environment.json",
             {
@@ -53,6 +83,29 @@ def demo(args):
         print(f"Report: {output / 'report.html'}")
     finally:
         bm25.close()
+
+
+def semantic(args, dataset, output, bm25, baseline):
+    """Dense and BM25 + dense runs, and a BM25 vs hybrid comparison in output/semantic."""
+    retriever, embedder, config = dense(
+        dataset, output / "embeddings", args.embed_model, args.refresh_embeddings
+    )
+    hybrid_config = {"systems": ["bm25", "dense"], "constant": 60, "depth": 100, **config}
+    runs = {}
+    for name, system, system_config in (
+        ("dense", retriever, config),
+        ("hybrid", RRF([bm25, retriever]), hybrid_config),
+    ):
+        run = execute(dataset, system, name, system_config)
+        save_run(output / f"{name}.json", run)
+        metrics = evaluate(dataset, run)
+        dump(output / f"{name}.metrics.json", metrics)
+        print(name, json.dumps(metrics["aggregate"]))
+        runs[name] = run
+    comparison = compare(dataset, baseline, runs["hybrid"])
+    write_report(output / "semantic", dataset, [baseline, runs["hybrid"]], comparison)
+    print(f"Semantic report: {output / 'semantic' / 'report.html'}")
+    report_tokens(embedder)
 
 
 def dispatch(args):
@@ -78,8 +131,8 @@ def dispatch(args):
         )
     elif args.command == "run":
         # TF-IDF alone doesn't use the SQLite index, so don't build one for it.
-        bm25 = None
-        if args.backend in ("bm25", "rrf"):
+        bm25, embedder, dense_config = None, None, {}
+        if args.backend in ("bm25", "rrf", "hybrid"):
             bm25 = SQLiteBM25(
                 dataset, Path(args.output).parent / "index.sqlite", args.title_weight
             )
@@ -88,8 +141,15 @@ def dispatch(args):
                 retriever = bm25
             elif args.backend == "tfidf":
                 retriever = TFIDF(dataset)
-            else:
+            elif args.backend == "rrf":
                 retriever = RRF([bm25, TFIDF(dataset)])
+            else:
+                retriever, embedder, dense_config = dense(
+                    dataset, Path(args.output).parent / "embeddings", args.embed_model,
+                    args.refresh_embeddings,
+                )
+                if args.backend == "hybrid":
+                    retriever = RRF([bm25, retriever])
             config = {
                 "backend": args.backend,
                 "title_weight": args.title_weight,
@@ -97,12 +157,15 @@ def dispatch(args):
                 "tfidf_sublinear_tf": True,
                 "rrf_constant": 60,
                 "rrf_depth": 100,
+                **dense_config,
             }
             save_run(args.output, execute(dataset, retriever, args.name, config, args.k))
         finally:
             if bm25:
                 bm25.close()
         print(f"Run saved: {args.output}")
+        if embedder:
+            report_tokens(embedder)
     elif args.command == "http":
         run = execute(
             dataset,
@@ -143,6 +206,17 @@ def dispatch(args):
         print(f"Judgment pool: {args.output}")
 
 
+def add_embedding_options(parser):
+    parser.add_argument(
+        "--embed-model", default="text-embedding-3-small",
+        choices=["text-embedding-3-small", "text-embedding-3-large"],
+    )
+    parser.add_argument(
+        "--refresh-embeddings", action="store_true",
+        help="re-embed even if matching embeddings are stored",
+    )
+
+
 def main():
     parser = argparse.ArgumentParser(description="Evaluate search with public relevance judgments")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -152,6 +226,11 @@ def main():
     demo_parser.add_argument("--data", default="data/scifact")
     demo_parser.add_argument("--split", default="test")
     demo_parser.add_argument("--output", default="runs/scifact")
+    demo_parser.add_argument(
+        "--semantic", action="store_true",
+        help="also run OpenAI dense and BM25 + dense retrieval (needs OPENAI_API_KEY)",
+    )
+    add_embedding_options(demo_parser)
     for name in (
         "validate",
         "run",
@@ -169,7 +248,10 @@ def main():
             p.add_argument("--reviewed", required=True)
             p.add_argument("--output", required=True)
         elif name == "run":
-            p.add_argument("--backend", choices=["bm25", "tfidf", "rrf"], default="bm25")
+            p.add_argument(
+                "--backend", choices=["bm25", "tfidf", "rrf", "dense", "hybrid"], default="bm25"
+            )
+            add_embedding_options(p)
             p.add_argument("--title-weight", type=float, default=1)
             p.add_argument("--name", required=True)
             p.add_argument("--k", type=int, default=100)
@@ -197,7 +279,7 @@ def main():
             p.add_argument("--output", required=True)
     try:
         dispatch(parser.parse_args())
-    except (ValueError, OSError, KeyError) as exc:
+    except (ValueError, OSError, KeyError, RuntimeError) as exc:
         print(f"search-evals: {exc}", file=sys.stderr)
         raise SystemExit(1) from None
 
