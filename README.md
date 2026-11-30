@@ -166,7 +166,7 @@ search-evals import-judgments --data data/scifact \
   --reviewed runs/review.jsonl --output data/scifact-reviewed-v1
 ```
 
-Import preserves existing labels except explicitly reviewed pairs, records review provenance, and writes a **new dataset directory**. Duplicate pairs and invalid labels are rejected. The new fingerprint requires new search runs. Adding labels to the public test set creates a custom benchmark: report it separately from the original SciFact results. No LLM judge or review web application is included.
+Import preserves existing labels except explicitly reviewed pairs, records review provenance, and writes a **new dataset directory**. Duplicate pairs and invalid labels are rejected. The new fingerprint requires new search runs. Adding labels to the public test set creates a custom benchmark: report it separately from the original SciFact results. An optional LLM judge can pre-grade a pool; see the CMS guide. No review web application is included.
 
 ## Context, categories and hard expectations
 
@@ -192,7 +192,7 @@ You can also supply `allowed_doc_ids` to restrict the entire returned set. Asser
 - Latency measures sequential query wall time, excluding index construction and TF-IDF fitting. It is descriptive local timing, not a concurrent service benchmark.
 - Corpus, query metadata, and qrels changes alter the fingerprint. The download records the upstream checksum, SHA-256 and attribution. Run configurations and dependency versions are saved.
 
-For content-management search, see the [metric selection guide](docs/cms-search.md).
+For content-management search, see the [metric selection guide](docs/cms-search.md). It also covers [evaluating your own CMS export](docs/cms-search.md#evaluating-your-own-cms-export): converting a search-index export with click logs into a dataset, grading pooled results with an LLM judge, and checking that judge against a blind hand-labelled sample. Keep such exports and everything derived from them out of version control.
 
 ## Development and automation
 

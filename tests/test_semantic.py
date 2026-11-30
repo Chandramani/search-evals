@@ -69,17 +69,33 @@ def test_embeddings_computed_once_and_reused(data, tmp_path):
     assert len(refreshed.calls) == 2
 
 
-def test_changed_dataset_or_model_rebuilds(data, tmp_path):
+def test_rebuilds_only_when_corpus_text_or_model_changes(data, tmp_path):
     DenseRetriever(data, EmbeddingCache(tmp_path, FakeEmbedder()))
-    data.fingerprint = "fingerprint-b"
-    changed = FakeEmbedder()
-    DenseRetriever(data, EmbeddingCache(tmp_path, changed))
-    # The corpus is re-embedded; unchanged query texts keep their vectors.
-    assert changed.calls == [[f"{d['title']}\n{d['text']}" for d in data.corpus.values()]]
+    # New labels change the dataset fingerprint but not the text: nothing is re-embedded.
+    data.fingerprint, data.qrels = "fingerprint-b", {"q": {"2": 3}}
+    relabelled = FakeEmbedder()
+    DenseRetriever(data, EmbeddingCache(tmp_path, relabelled))
+    assert relabelled.calls == []
+    # Changed document text re-embeds the corpus; query vectors are kept.
+    data.corpus["3"] = {"title": "Gamma", "text": "gamma rays"}
+    edited = FakeEmbedder()
+    DenseRetriever(data, EmbeddingCache(tmp_path, edited))
+    assert edited.calls == [[f"{d['title']}\n{d['text']}" for d in data.corpus.values()]]
     other = FakeEmbedder()
     other.name = "other-model"
     DenseRetriever(data, EmbeddingCache(tmp_path, other))
     assert len(other.calls) == 2
+
+
+def test_query_vectors_shared_across_datasets(data, tmp_path):
+    DenseRetriever(data, EmbeddingCache(tmp_path, FakeEmbedder()))
+    first = dict(data.queries)
+    data.queries = {"z": {"text": "beta"}}
+    DenseRetriever(data, EmbeddingCache(tmp_path, FakeEmbedder()))
+    data.queries = first  # the first dataset's queries weren't dropped
+    again = FakeEmbedder()
+    DenseRetriever(data, EmbeddingCache(tmp_path, again))
+    assert again.calls == []
 
 
 def test_only_new_queries_are_embedded(data, tmp_path):
