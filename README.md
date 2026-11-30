@@ -184,7 +184,7 @@ pytest -q
 
 Tests cover hand-calculated rankings, missing queries, snapshot mismatch, duplicate results, errors, ties, bootstrap comparisons, assertions, judgment imports, a real SQLite index and a local HTTP server. They use tiny fixtures and do not require downloading the benchmark.
 
-`requirements-lock.txt` records the tested environment (Python 3.13); the normal package constraints support other supported Python versions. `ci/github-actions.yml` is a ready-to-copy GitHub Actions template. To enable automation, place it at `.github/workflows/ci.yml` with a login allowed to update workflow files. It runs tests and the real benchmark, and uploads its artifacts. No workflow permissions are needed to run locally.
+`requirements-lock.txt` records the tested environment (Python 3.13); the normal package constraints support other supported Python versions. GitHub Actions ([.github/workflows/ci.yml](.github/workflows/ci.yml)) runs lint and tests on Python 3.11 and 3.13, then runs the real benchmark and uploads its artifacts. The dataset is cached under its upstream checksum, so it is downloaded once rather than on every run.
 
 ## Data, attribution and license
 

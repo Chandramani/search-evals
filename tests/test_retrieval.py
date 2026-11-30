@@ -100,3 +100,45 @@ def test_report_escapes_content_and_pool_is_blind(data, tmp_path):
     row = json.loads((tmp_path / "pool.jsonl").read_text())
     assert row["grade"] is None
     assert "score" not in row and "rank" not in row
+
+
+def test_missing_token_env_fails_at_startup(monkeypatch):
+    monkeypatch.delenv("SEARCH_EVALS_TEST_TOKEN", raising=False)
+    with pytest.raises(ValueError, match="SEARCH_EVALS_TEST_TOKEN is not set"):
+        HTTPRetriever("http://127.0.0.1:9/search", token_env="SEARCH_EVALS_TEST_TOKEN")
+    monkeypatch.setenv("SEARCH_EVALS_TEST_TOKEN", "secret")
+    HTTPRetriever("http://127.0.0.1:9/search", token_env="SEARCH_EVALS_TEST_TOKEN")
+
+
+def test_report_rounds_numbers(data, tmp_path):
+    class Search:
+        def search(self, query, k):
+            return [{"doc_id": "2", "score": 2}, {"doc_id": "1", "score": 1}]
+
+    result = execute(data, Search(), "run", {})
+    write_report(tmp_path, data, [result, result], compare(data, result, result, samples=10))
+    text = (tmp_path / "report.html").read_text()
+    assert "<td>0.6309</td>" in text  # nDCG@10 with the relevant document at rank 2
+    assert "0.63092975" not in text
+
+
+def test_tfidf_run_builds_no_index(tmp_path, monkeypatch):
+    from search_evals import cli
+
+    data_dir = tmp_path / "data"
+    (data_dir / "qrels").mkdir(parents=True)
+    (data_dir / "corpus.jsonl").write_text(
+        '{"_id": "1", "title": "Alpha", "text": "alpha medicine"}\n'
+        '{"_id": "2", "title": "Beta", "text": "beta astronomy"}\n'
+    )
+    (data_dir / "queries.jsonl").write_text('{"_id": "q", "text": "alpha"}\n')
+    (data_dir / "qrels" / "test.tsv").write_text("query-id\tcorpus-id\tscore\nq\t1\t1\n")
+    output = tmp_path / "runs" / "tfidf.json"
+    monkeypatch.setattr(
+        "sys.argv",
+        ["search-evals", "run", "--data", str(data_dir), "--backend", "tfidf",
+         "--name", "tfidf", "--output", str(output)],
+    )
+    cli.main()
+    assert output.exists()
+    assert not (output.parent / "index.sqlite").exists()
