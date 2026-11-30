@@ -192,3 +192,71 @@ def test_no_private_names_in_the_repo():
                 text = path.read_text(errors="ignore").lower()
                 assert not any(word in text for word in banned), path
     assert not any(word in (ROOT / "README.md").read_text().lower() for word in banned)
+
+
+MASKING = [
+    {"pattern": r"https?://\S*example\.com\S*", "replacement": "https://acme.example", "category": "company"},
+    {"pattern": r"\bpricing\b", "replacement": "Plans", "category": "product"},
+    {"pattern": r"(?<![\w])Pat\s+Example(?![\w])", "replacement": "Person 1", "category": "person"},
+]
+
+
+def test_anonymise_metadata_only_masked_and_renumbered(export, tmp_path):
+    from search_evals.anonymise import anonymise, leftovers
+
+    source = import_index(export, tmp_path / "cms")
+    judged = tmp_path / "judged.jsonl"
+    dataset = Dataset.load(source, "test")
+    pricing = next(q for q, v in dataset.queries.items() if v["text"] == "pricing")
+    judged.write_text(json.dumps({"query_id": pricing, "doc_id": "d1", "grade": 3}) + "\n"
+                      + json.dumps({"query_id": pricing, "doc_id": "d2", "grade": 0}) + "\n")
+    out = tmp_path / "public"
+    result = anonymise(source, out, MASKING, keep=["category", "tags"],
+                       text_fields=["category", "tags"], labels={"judged": judged},
+                       id_map=tmp_path / "idmap.json")
+    corpus = [json.loads(line) for line in (out / "corpus.jsonl").read_text().splitlines()]
+    assert [d["_id"] for d in corpus] == ["d1", "d2", "d3"]
+    assert {k for d in corpus for k in d} <= {"_id", "title", "text", "category", "tags"}
+    assert corpus[0]["title"] == "Plans guide"  # masked
+    assert corpus[0]["text"] == "Guides · onboarding"  # built from metadata, body text dropped
+    assert "How pricing works" not in (out / "corpus.jsonl").read_text()
+    queries = {q["text"] for q in jsonl(out / "queries.jsonl")}
+    assert queries == {"Plans", "Plans guide", "security"}  # same placeholder in queries
+    clicks = Dataset.load(out, "clicks")
+    graded = Dataset.load(out, "judged")
+    plans = next(q for q, v in clicks.queries.items() if v["text"] == "Plans")
+    assert clicks.qrels[plans] == {"d1": 2}
+    assert graded.qrels[plans] == {"d1": 3, "d2": 0}  # judge grades replace click labels
+    assert result["replacements"]["product"] >= 3
+    idmap = json.loads((tmp_path / "idmap.json").read_text())
+    assert idmap["documents"]["d1"] == "d1" and pricing in idmap["queries"]
+    assert leftovers(out, names=["Pat Example", "sam@example.org"]) == []
+
+
+def test_anonymise_merges_queries_that_mask_to_the_same_text(export, tmp_path):
+    from search_evals.anonymise import anonymise
+
+    source = import_index(export, tmp_path / "cms")
+    rules = [{"pattern": r"\b(pricing|security)\b", "replacement": "topic", "category": "x"}]
+    result = anonymise(source, tmp_path / "public", rules, keep=[], text_fields=[])
+    assert result["queries_merged_by_masking"] == 1
+    merged = Dataset.load(tmp_path / "public", "clicks")
+    topic = next(q for q, v in merged.queries.items() if v["text"] == "topic")
+    assert merged.qrels[topic] == {"d1": 2, "d2": 2}
+
+
+def test_leftovers_flags_names_and_risky_patterns(tmp_path):
+    from search_evals.anonymise import leftovers
+
+    (tmp_path / "corpus.jsonl").write_text(
+        '{"title": "Call Jordan Lee at jordan@corp.test"}\n{"title": "Plan: $40 per seat"}\n')
+    found = {what.split(":")[0] for _, _, what in leftovers(tmp_path, names=["Jordan Lee"])}
+    assert found == {"email", "money", "name"}
+
+
+def test_named_splits_load_and_bad_names_are_refused(export, tmp_path):
+    source = import_index(export, tmp_path / "cms")
+    (source / "qrels" / "clicks.tsv").write_text((source / "qrels" / "test.tsv").read_text())
+    assert Dataset.load(source, "clicks").split == "clicks"
+    with pytest.raises(ValueError, match="Split must be"):
+        Dataset.load(source, "../escape")
