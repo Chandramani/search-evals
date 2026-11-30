@@ -44,12 +44,32 @@ The checked-in [benchmark artifacts](benchmarks/scifact/README.md) were produced
 | SQLite FTS5 BM25 | 0.6862 | 0.6497 | 0.7233 | 0.9052 | 0.1607 | 0.0907 | 0.6425 |
 | Word TF-IDF cosine | 0.6280 | 0.5885 | 0.6833 | 0.8796 | 0.1587 | 0.0860 | 0.5817 |
 | BM25 + TF-IDF reciprocal rank fusion | 0.6672 | 0.6282 | 0.7033 | 0.8986 | 0.1573 | 0.0897 | 0.6234 |
+| OpenAI `text-embedding-3-small` dense (optional) | 0.7245 | 0.6905 | 0.7433 | 0.9383 | 0.1793 | 0.0973 | 0.6825 |
+| BM25 + dense reciprocal rank fusion (optional) | **0.7502** | **0.7222** | **0.7967** | **0.9493** | 0.1793 | 0.0973 | **0.7109** |
 
 **Fusion was worse than BM25:** nDCG@10 changed by −0.0190, with a paired bootstrap 95% interval of [−0.0378, −0.0012] over these queries. The default 0.01 absolute-regression gate rejects that candidate. There were zero query errors in all three runs.
 
-These are lexical baselines. TF-IDF and fusion are **not semantic search**. Dense retrieval and rerankers can be evaluated through the same adapter contract, but no dense model is bundled. SQLite BM25 uses its own tokenizer and defaults; these numbers are not a reproduction of BEIR's Elasticsearch baseline.
+**Semantic retrieval helped, and fusing it with BM25 helped most.** Dense retrieval alone improved nDCG@10 over BM25 by +0.0383, 95% interval [+0.0056, +0.0707] (83 queries better, 55 worse). BM25 + dense fusion improved it by +0.0640, [+0.0409, +0.0874] (88 better, 22 worse), and passes the regression gate. Fusing two lexical methods hurt; fusing lexical with semantic, which make different mistakes, helped. Both semantic rows are optional and need an OpenAI key; see [Semantic retrieval](#semantic-retrieval-optional).
+
+TF-IDF and the first fusion are lexical, **not semantic search**. SQLite BM25 uses its own tokenizer and defaults; these numbers are not a reproduction of BEIR's Elasticsearch baseline.
 
 SciFact is scientific evidence retrieval, not verification of whether a claim is true. Its judgments are sparse: BM25 Judged@10 is about 9.1%. Unjudged documents are scored as nonrelevant by conventional metrics, but are **not proven irrelevant**. Recall is relative to known relevant documents. Results on this one benchmark do not establish performance in another domain.
+
+## Semantic retrieval (optional)
+
+Dense retrieval uses OpenAI embeddings (`text-embedding-3-small` by default, or `--embed-model text-embedding-3-large`). It adds no dependency: the API is called with the standard library, and similarity search is one numpy matrix product. No vector database is needed at this scale.
+
+```sh
+export OPENAI_API_KEY='your-key'
+search-evals demo --semantic          # adds dense.json, hybrid.json and runs/scifact/semantic/report.html
+search-evals run --data data/scifact --backend hybrid --name hybrid --output runs/train/hybrid.json
+```
+
+**Embeddings are computed once and stored.** The corpus is embedded once per dataset fingerprint and model, and saved under `<output folder>/embeddings/` as a `.npy` matrix with a JSON sidecar (doc IDs, model, dimension, fingerprint, tokens billed). Query vectors are stored the same way, by query text. Later runs load them, make no API calls and need no key; they are re-embedded only when the dataset or model changes, or with `--refresh-embeddings`. An interrupted build is never loaded. Stored embeddings are not committed: they're large, and derived from the dataset's text.
+
+**Cost**, measured on SciFact (5,183 documents, 300 test queries): the first run embedded 1,666,390 tokens, about **$0.03** with `text-embedding-3-small` at $0.02 per million tokens, in about a minute. A rerun embedded 0 tokens and cost nothing. `text-embedding-3-large` ($0.13 per million) would cost about $0.22 for the same corpus. Each run prints the tokens it embedded and the estimated cost. Prices checked November 2026; check OpenAI's pricing before relying on them.
+
+Two caveats. SciFact's labels are sparse, so a method that surfaces different, unjudged documents can be under-scored; dense and hybrid raised Judged@10 slightly (9.1% → 9.7%), so that didn't hide a loss here. And one benchmark doesn't establish how embeddings do on your content.
 
 ## Run a controlled ranking experiment
 
@@ -65,7 +85,7 @@ search-evals compare --data data/scifact --split train \
   --output runs/train/comparison
 ```
 
-`run` supports `bm25`, `tfidf`, and `rrf`. `--title-weight` affects the BM25 component; it has no effect on TF-IDF. RRF uses the top 100 candidates from each component and a rank constant of 60. Equal scores retain deterministic document-ID order. The evaluation preserves the recorded result order when scoring ties.
+`run` supports `bm25`, `tfidf`, `rrf`, and, with an OpenAI key, `dense` and `hybrid` (BM25 + dense fusion). `--title-weight` affects the BM25 component; it has no effect on TF-IDF. RRF uses the top 100 candidates from each component and a rank constant of 60. Equal scores retain deterministic document-ID order. The evaluation preserves the recorded result order when scoring ties.
 
 To enforce a release policy:
 
