@@ -4,6 +4,10 @@
   "policy": {
     "max_ndcg_drop_absolute": 0.01,
     "max_error_rate": 0.0,
-    "min_judged10": 0
-  }
+    "min_judged10": 0.0,
+    "require_significant": false,
+    "slice_metric": null,
+    "max_slice_drop": null
+  },
+  "slice_deltas": {}
 }

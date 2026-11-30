@@ -240,7 +240,9 @@ def dispatch(args):
         if args.command == "gate":
             if not 0 <= args.max_drop <= 1 or not 0 <= args.min_judged <= 1:
                 raise ValueError("Gate thresholds must be between 0 and 1")
-            decision = gate(result, args.max_drop, min_judged=args.min_judged)
+            decision = gate(result, args.max_drop, min_judged=args.min_judged,
+                            require_significant=args.require_significant,
+                            slice_metric=args.slice_metric, max_slice_drop=args.max_slice_drop)
             dump(Path(args.output) / "gate.json", decision)
             print(json.dumps(decision, indent=2))
             if not decision["passed"]:
@@ -252,6 +254,19 @@ def dispatch(args):
                     indent=2,
                 )
             )
+    elif args.command == "sweep":
+        from .sweep import sweep_title_weight
+
+        output = Path(args.output)
+        retriever = None
+        if args.backend == "hybrid":
+            retriever, embedder, _ = dense(dataset, output.parent / "embeddings", args.embed_model)
+        result = sweep_title_weight(
+            dataset, output.parent / "index.sqlite", args.values, args.metric, args.backend,
+            retriever, holdout=args.holdout, seed=args.seed,
+        )
+        dump(output, result)
+        print(json.dumps(result, indent=2))
     elif args.command == "pool":
         pool(dataset, [load_run(p, dataset) for p in args.runs], args.output, args.depth)
         print(f"Judgment pool: {args.output}")
@@ -330,6 +345,7 @@ def main():
         "gate",
         "pool",
         "import-judgments",
+        "sweep",
     ):
         p = sub.add_parser(name)
         p.add_argument("--data", required=True)
@@ -363,6 +379,25 @@ def main():
             if name == "gate":
                 p.add_argument("--max-drop", type=float, default=0.01)
                 p.add_argument("--min-judged", type=float, default=0)
+                p.add_argument(
+                    "--require-significant", action="store_true",
+                    help="fail on nDCG@10 only if the whole 95%% interval is below -max-drop",
+                )
+                p.add_argument(
+                    "--slice-metric", help="also gate this metric within each query tag"
+                )
+                p.add_argument(
+                    "--max-slice-drop", type=float, help="allowed drop per tag (default: max-drop)"
+                )
+        elif name == "sweep":
+            p.add_argument("--backend", choices=["bm25", "hybrid"], default="bm25")
+            p.add_argument("--values", type=float, nargs="+", default=[1, 2, 3, 5, 8],
+                           help="BM25 title weights to try")
+            p.add_argument("--metric", default="nDCG@10")
+            p.add_argument("--holdout", type=float, default=0.5)
+            p.add_argument("--seed", type=int, default=42)
+            p.add_argument("--output", required=True)
+            add_embedding_options(p)
         elif name == "pool":
             p.add_argument("--runs", nargs="+", required=True)
             p.add_argument("--depth", type=int, default=10)

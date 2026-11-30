@@ -203,6 +203,16 @@ def save_run(path, run):
     dump(path, run)
 
 
+def trim_run(run, depth=10):
+    """A copy that keeps only the top `depth` results per query, for checking in.
+
+    Metrics need the full depth (MAP@100, Recall@50), so compute them before
+    trimming; `stored_depth` records that the file is a trimmed copy.
+    """
+    return {**run, "stored_depth": depth,
+            "results": {q: hits[:depth] for q, hits in run["results"].items()}}
+
+
 def load_run(path, dataset):
     return validate_run(json.loads(Path(path).read_text()), dataset)
 

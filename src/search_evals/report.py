@@ -22,9 +22,17 @@ def write_report(directory, dataset, runs, comparison):
             return "[" + ", ".join(num(v) for v in x) + "]"
         return f"{x:.4f}" if isinstance(x, float) else esc(x)
 
+    intervals = comparison.get("metrics", {})
+
+    def change(name):
+        row = intervals.get("AP@100" if name == "MAP@100" else name)
+        if not row:
+            return ""
+        return f"{row['delta']:+.4f} {num(row['ci95'])}"
+
     metrics = "".join(
         f"<tr><td>{esc(name)}</td><td>{num(a['aggregate'][name])}</td>"
-        f"<td>{num(b['aggregate'][name])}</td></tr>"
+        f"<td>{num(b['aggregate'][name])}</td><td>{change(name)}</td></tr>"
         for name in a["aggregate"]
     )
     details = []
@@ -63,7 +71,7 @@ li{{padding:8px}}code{{overflow-wrap:anywhere}}@media(max-width:700px){{.columns
 <p>Unjudged results are not proven irrelevant. Recall is relative to known judgments.
 SciFact labels are sparse; low Judged@10 is expected. This is retrieval evaluation, not fact verification.
 Latency is local sequential wall time, excluding index construction; it is not a load test.</p>
-<table><tr><th>Measure</th><th>Baseline</th><th>Candidate</th></tr>{metrics}</table>
+<table><tr><th>Measure</th><th>Baseline</th><th>Candidate</th><th>Change (95% interval)</th></tr>{metrics}</table>
 <h2>Query analysis</h2><p>Sorted from largest regression to largest improvement. Expand to inspect results.</p>
 {"".join(details)}<footer><p>Dataset fingerprint <code>{dataset.fingerprint}</code></p></footer></html>"""
     (directory / "report.html").write_text(page)
